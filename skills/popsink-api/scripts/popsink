@@ -12,7 +12,7 @@
 #
 # Reads POPSINK_URL and POPSINK_API_KEY from the environment. Exchanges the
 # API key for a bearer token, caches it (mode 600) until just before it
-# expires, and retries once on 401. Requires curl and jq.
+# expires, and retries once on 401. Requires bash, curl and jq.
 #
 # Two things it deliberately refuses to do:
 #   - send the key, or any request body, over plaintext HTTP;
@@ -73,11 +73,13 @@ CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/popsink
 CACHE_FILE=$CACHE_DIR/token-$(_fingerprint)
 
 # The exchanged token lives 10 minutes and no refresh token is issued, so the
-# key must be re-presented. Expire the cache a minute early to avoid racing it.
-TOKEN_TTL=540
+# key must be re-presented. Newer instances say how long to keep it
+# (`expires_in`, already a minute short); older ones do not, so default to
+# expiring the cache a minute early ourselves.
+DEFAULT_TTL=540
 
 _login() {
-  local response token
+  local response token ttl
   # The key goes in on stdin, never in argv: a process list is readable by
   # every other user on the machine, and by anything auditing exec().
   response=$(jq -nc --arg k "$POPSINK_API_KEY" '{api_key: $k}' |
@@ -87,9 +89,11 @@ _login() {
   if [ -z "$token" ]; then
     _die "API key exchange failed: $(printf '%s' "$response" | jq -rc '.detail // .')"
   fi
+  ttl=$(printf '%s' "$response" | jq -r --argjson d "$DEFAULT_TTL" '(.expires_in // $d) | floor')
+  case $ttl in ''|*[!0-9]*) ttl=$DEFAULT_TTL ;; esac
   mkdir -p "$CACHE_DIR"
   chmod 700 "$CACHE_DIR" 2>/dev/null || true
-  ( umask 077; printf '%s\t%s\n' "$(( $(date +%s) + TOKEN_TTL ))" "$token" > "$CACHE_FILE" )
+  ( umask 077; printf '%s\t%s\n' "$(( $(date +%s) + ttl ))" "$token" > "$CACHE_FILE" )
   printf '%s' "$token"
 }
 
@@ -105,12 +109,16 @@ _token() {
   _login
 }
 
-OUT=$(mktemp); trap 'rm -f "$OUT"' EXIT
+OUT=$(mktemp); HDR=$(umask 077; mktemp); trap 'rm -f "$OUT" "$HDR"' EXIT
 
 _call() {
   local token=$1 args
+  # The token goes in through a mode-600 header file, not as an argument, for
+  # the same reason as the key: it is a working credential for its whole
+  # lifetime. printf is a shell builtin, so it never shows in a process list.
+  printf 'Authorization: Bearer %s\n' "$token" > "$HDR"
   args=(-sS -o "$OUT" -w '%{http_code}' -X "$METHOD" "$BASE/api$REQ_PATH"
-        -H "Authorization: Bearer $token" -H 'Accept: application/json')
+        -H @"$HDR" -H 'Accept: application/json')
   # Same reasoning as the key: a connector body carries the customer's database
   # password, so it is piped in rather than passed on the command line.
   if [ -n "$BODY" ]; then

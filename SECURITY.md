@@ -33,8 +33,8 @@ conversation. CI enforces the same rules on every pull request — see
 `skills/popsink-api` drives a live deployment. Two properties of the helper are
 load-bearing, and worth keeping if you adapt it:
 
-- it never puts the API key or a request body on a command line, where any
-  local user can read it out of the process list;
+- it never puts the API key, the bearer token or a request body on a command
+  line, where any local user can read it out of the process list;
 - it refuses anything but `GET`/`HEAD` unless `POPSINK_ALLOW_WRITE=1` is set on
   that call, so stopping a connector or deleting a subscription cannot happen
   by accident or by an agent's enthusiasm.
