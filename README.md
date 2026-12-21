@@ -15,6 +15,7 @@ API key created in the control plane.
 | Skill | What it does |
 |---|---|
 | [`popsink-api`](skills/popsink-api/SKILL.md) | Authenticate against a Popsink instance and drive it through its REST API — connectors, datamodels, subscriptions, backfills, status, events, logs, metrics. |
+| [`popsink-ops`](skills/popsink-ops/SKILL.md) | Keep pipelines running: diagnose a symptom against a runbook catalogue, repair within the autonomy the client set, verify before calling it fixed. Needs `popsink-api`. |
 
 ## Install
 

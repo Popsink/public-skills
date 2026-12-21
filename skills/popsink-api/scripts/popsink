@@ -10,7 +10,8 @@
 #   POPSINK_ALLOW_WRITE=1 popsink PATCH /users/me '{"active_env_id": "<uuid>"}'
 #   echo '{"name": "..."}' | POPSINK_ALLOW_WRITE=1 popsink POST /subscriptions/ -
 #
-# Reads POPSINK_URL and POPSINK_API_KEY from the environment. Exchanges the
+# Reads POPSINK_URL and POPSINK_API_KEY from the environment, and the optional
+# POPSINK_ACTOR, sent as X-Popsink-Actor to name the agent run behind a call. Exchanges the
 # API key for a bearer token, caches it (mode 600) until just before it
 # expires, and retries once on 401. Requires bash, curl and jq.
 #
@@ -37,6 +38,13 @@ BODY=${3:-}
 
 BASE=${POPSINK_URL%/}
 case $REQ_PATH in /*) ;; *) REQ_PATH="/$REQ_PATH" ;; esac
+
+# Names the agent run behind a call in the instance's audit trail; releases
+# that do not record it ignore the header. A newline would smuggle a second
+# header in, hence one printable line.
+ACTOR=${POPSINK_ACTOR:-}
+case $ACTOR in *[![:print:]]*) _die "POPSINK_ACTOR must be one line of printable text" ;; esac
+[ "${#ACTOR}" -le 128 ] || _die "POPSINK_ACTOR is longer than 128 characters"
 
 # The data-plane API is always mounted under /api; accept either spelling.
 case $REQ_PATH in /api/*) REQ_PATH=${REQ_PATH#/api} ;; esac
@@ -119,6 +127,7 @@ _call() {
   printf 'Authorization: Bearer %s\n' "$token" > "$HDR"
   args=(-sS -o "$OUT" -w '%{http_code}' -X "$METHOD" "$BASE/api$REQ_PATH"
         -H @"$HDR" -H 'Accept: application/json')
+  [ -n "$ACTOR" ] && args+=(-H "X-Popsink-Actor: $ACTOR")   # not a secret: argv is fine
   # Same reasoning as the key: a connector body carries the customer's database
   # password, so it is piped in rather than passed on the command line.
   if [ -n "$BODY" ]; then
