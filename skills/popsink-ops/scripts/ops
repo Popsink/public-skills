@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+#
+# ops — the enforceable half of the popsink-ops loop, on top of popsink-api's
+# `popsink` helper.
+#
+#   ops autonomy                                   the level this machine allows
+#   ops act <runbook> <METHOD> <path> [body|-]     a write the runbook allows
+#   ops wait <resource-id> [window-s] [timeout-s]  LIVE on every pod, held for a window
+#   ops backlog <subscription-id>                  records its target has yet to consume
+#
+# `act` is the only way this skill writes. It refuses a call its runbook does
+# not list, and asks for the human's yes (POPSINK_OPS_CONFIRMED=1 on that one
+# command) unless the autonomy level and the runbook both let it go alone.
+# Every write carries POPSINK_ACTOR=popsink-ops/<runbook>/<run>, so the
+# instance's audit trail can tell the agent from a person.
+#
+set -euo pipefail
+
+_die() { printf 'ops: %s\n' "$1" >&2; exit 2; }
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+SKILL=$(dirname "$HERE")
+POPSINK=${POPSINK_BIN:-$(dirname "$SKILL")/popsink-api/scripts/popsink}
+[ -x "$POPSINK" ] || _die "popsink-api's helper not found at $POPSINK — install both skills side by side, or set POPSINK_BIN"
+
+CONFIG=${POPSINK_OPS_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/popsink/ops.conf}
+
+# observe: never writes, even on a yes. propose (default): every write waits
+# for a yes. repair-reversible: a `reversible` action of a `repair` runbook
+# goes alone; the rest still waits.
+_autonomy() {
+  local level=propose line
+  if [ -f "$CONFIG" ]; then
+    line=$(grep -E '^[[:space:]]*autonomy[[:space:]]*=' "$CONFIG" | tail -1 || true)
+    [ -n "$line" ] && level=$(printf '%s' "${line#*=}" | tr -d '[:space:]')
+  fi
+  case $level in
+    observe|propose|repair-reversible) printf '%s' "$level" ;;
+    *) _die "autonomy=$level in $CONFIG — expected observe, propose or repair-reversible" ;;
+  esac
+}
+
+# The runbook's front matter, between its first two `---` lines.
+_front() {
+  awk 'NR==1 && $0!="---" {exit} NR>1 && $0=="---" {exit} NR>1 {print}' "$1"
+}
+
+_act() {
+  [ $# -ge 3 ] || _die "usage: ops act <runbook> <METHOD> <path> [body|-]"
+  local id=$1 method call=$3 path=$3 body=${4:-} file front mode level kind="" line m p re
+  method=$(printf '%s' "$2" | tr '[:lower:]' '[:upper:]')
+  case $id in *[!a-z0-9-]*|'') _die "runbook id must be lowercase letters, digits and dashes" ;; esac
+  file=$SKILL/runbooks/$id.md
+  [ -f "$file" ] || _die "no runbook $id in $SKILL/runbooks"
+  front=$(_front "$file")
+  mode=$(printf '%s\n' "$front" | sed -n 's/^mode:[[:space:]]*//p' | head -1)
+  case $mode in repair|diagnose-only) ;; *) _die "runbook $id has no valid mode: line" ;; esac
+
+  path=${path%%\?*}
+  case $path in /api/*) path=${path#/api} ;; esac
+  # `action: POST /connectors/{connector_id}/restart reversible` — a {name}
+  # matches one path segment.
+  while read -r m p line; do
+    [ -n "$line" ] || continue
+    re="^$(printf '%s' "$p" | sed -E 's/\{[^}]+\}/[^\/]+/g')/?$"
+    if [ "$m" = "$method" ] && printf '%s' "$path" | grep -qE "$re"; then kind=$line; break; fi
+  done <<EOF
+$(printf '%s\n' "$front" | sed -n 's/^action:[[:space:]]*//p')
+EOF
+  [ -n "$kind" ] || _die "$method $path is not an action of runbook $id — stay inside the runbook, or hand the call to the human"
+
+  level=$(_autonomy)
+  if [ "$level" = observe ]; then
+    _die "autonomy is observe ($CONFIG): write the call in the report for the human to run"
+  fi
+  if [ "${POPSINK_OPS_CONFIRMED:-}" != 1 ]; then
+    if ! { [ "$level" = repair-reversible ] && [ "$mode" = repair ] && [ "$kind" = reversible ]; }; then
+      _die "$method $path needs the human's yes (autonomy=$level, runbook mode=$mode, action=$kind) — ask, then re-run with POPSINK_OPS_CONFIRMED=1"
+    fi
+  fi
+
+  POPSINK_ALLOW_WRITE=1 \
+  POPSINK_ACTOR="popsink-ops/$id/${POPSINK_OPS_RUN:-$(date -u +%Y%m%dT%H%M%SZ)}" \
+    "$POPSINK" "$method" "$call" ${body:+"$body"}
+}
+
+# Polls the worker status every 15 s. Exit 0 once state is live with every pod
+# live, held `window` seconds; 1 on timeout. Prints each change of state.
+_wait() {
+  [ $# -ge 1 ] || _die "usage: ops wait <resource-id> [window-s] [timeout-s]"
+  local id=$1 window=${2:-300} timeout=${3:-900} start now since="" last="" cur
+  start=$(date +%s)
+  while :; do
+    now=$(date +%s)
+    cur=$("$POPSINK" GET "/workers/resource/$id/status" 2>/dev/null |
+      jq -r '"\(.state) \(.live_shards // "-")/\(.total_shards // "-") \(.reason_code // "")"' || echo "unreadable")
+    [ "$cur" != "$last" ] && printf '%s  %s\n' "$(date -u +%H:%M:%SZ)" "$cur"
+    last=$cur
+    set -- $cur
+    if [ "${1:-}" = live ] && { [ "${2:-}" = "-/-" ] || [ "${2%%/*}" = "${2##*/}" ]; }; then
+      [ -n "$since" ] || since=$now
+      if [ $(( now - since )) -ge "$window" ]; then
+        printf 'held live for %ss\n' "$window"; return 0
+      fi
+    else
+      since=""
+    fi
+    if [ $(( now - start )) -ge "$timeout" ]; then
+      printf 'not held live for %ss within %ss\n' "$window" "$timeout"; return 1
+    fi
+    sleep 15
+  done
+}
+
+# Sum of end − committed over the topic's partitions, read off the broker now.
+_backlog() {
+  [ $# -eq 1 ] || _die "usage: ops backlog <subscription-id>"
+  "$POPSINK" GET "/workers/consumption-metrics/backlog?subscription_id=$1" |
+    jq -r 'if .partitions == null then "unreadable"
+           else ([.partitions[] | .end_offset - .committed_offset] | add // 0) end'
+}
+
+[ $# -ge 1 ] || _die "usage: ops autonomy | act | wait | backlog"
+cmd=$1; shift
+case $cmd in
+  autonomy) _autonomy; echo ;;
+  act)      _act "$@" ;;
+  wait)     _wait "$@" ;;
+  backlog)  _backlog "$@" ;;
+  *) _die "unknown command $cmd" ;;
+esac
