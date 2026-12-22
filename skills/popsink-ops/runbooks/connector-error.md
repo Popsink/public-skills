@@ -24,9 +24,9 @@ Read `reason_code` first; it picks the branch below.
 | `startup_failure`, `unknown` | **Read the events** before anything. |
 
 Then read `GET /events?connector_id=<connector-id>&level=critical&level=error&level=warn`.
-An event `worker.oom_killed` or `worker.crash_loop` is not this runbook: the
+An event `worker.oom_killed` or `worker.crash_loop` is not this branch: the
 pod is out of memory or crashing on its own, and a restart only resets the
-loop. Stop and report it (see *Escalate when*).
+loop. See *Escalate when*.
 
 ## Applies to
 
@@ -91,9 +91,10 @@ connector back in `error` within the window is a failed repair.
 
 ## Escalate when
 
-- `worker.oom_killed` or `worker.crash_loop` events: the fix is a memory limit
-  or an image in the deployment's Helm values — write the `helm upgrade`
-  command for the human, never run it.
+- `worker.oom_killed` events: follow `worker-oom`.
+- `worker.crash_loop` events with no memory kill: the pod fails on its own —
+  an image that cannot start, a configuration the worker refuses. Collect the
+  event messages and the logs; the fix is the human's.
 - A healthcheck of the instance is down.
 - The same error comes back after one restart and the human confirms the
   external system is reachable and the account is valid.

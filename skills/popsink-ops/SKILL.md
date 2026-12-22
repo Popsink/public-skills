@@ -99,9 +99,10 @@ POPSINK_OPS_CONFIRMED=1 ops act <runbook> POST /connectors/<connector-id>/restar
 ```
 
 `POPSINK_OPS_CONFIRMED=1` goes on the single command the human just approved,
-never exported. A repair at the Kubernetes level — a memory limit, an image
-pin, a node — is never run by the agent: write the `helm upgrade` or
-`kubectl` command, with the values file it edits, for the human to run.
+never exported. Two kinds of repair are never run by the agent, only written
+out for the human: an edit of a connector (its credentials, its
+`advanced.resources` memory limit) and anything at the deployment level — a
+`helm upgrade`, a `kubectl` command, an upgrade of the release.
 
 ### 5. Verify
 
