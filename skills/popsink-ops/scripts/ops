@@ -4,6 +4,8 @@
 # `popsink` helper.
 #
 #   ops autonomy                                   the level this machine allows
+#   ops version                                    the instance's release, or unknown and why
+#   ops repair <runbook>                           the runbook's Repair, its branch for this release
 #   ops act <runbook> <METHOD> <path> [body|-]     a write the runbook allows
 #   ops wait <resource-id> [window-s] [timeout-s]  LIVE on every pod, held for a window
 #   ops backlog <subscription-id>                  records its target has yet to consume
@@ -40,6 +42,42 @@ _autonomy() {
   esac
 }
 
+# The instance's release (CalVer), from GET /config/version. An instance older
+# than that route answers 404: the release is then the one the human read off
+# `helm list` and set as POPSINK_OPS_RELEASE, or unknown. Prints the release,
+# or `unknown` then a tab and the reason.
+_version() {
+  local v
+  if v=$("$POPSINK" GET /config/version 2>/dev/null | jq -r '.version // empty' 2>/dev/null) && [ -n "$v" ]; then
+    printf '%s' "$v"
+  elif [ -n "${POPSINK_OPS_RELEASE:-}" ]; then
+    printf '%s' "$POPSINK_OPS_RELEASE"
+  else
+    printf 'unknown\t%s' "the instance does not serve GET /config/version (a release older than the route) and POPSINK_OPS_RELEASE is not set — ask the human for the APP VERSION of \`helm list -n <namespace>\`"
+  fi
+}
+
+# Exit 0 when release $1 satisfies every term of range $2, e.g. ">=2026.10.13 <2026.11.26".
+# Each dotted field compares as a number, so 2026.12.09.1 > 2026.12.09 > 2026.9.30.
+_in_range() {
+  awk -v v="$1" -v spec="$2" '
+    function cmp(a, b,   x, y, i, n, m, k) {
+      n = split(a, x, "."); m = split(b, y, "."); k = n > m ? n : m
+      for (i = 1; i <= k; i++) { if (x[i] + 0 < y[i] + 0) return -1; if (x[i] + 0 > y[i] + 0) return 1 }
+      return 0
+    }
+    BEGIN {
+      if (v !~ /^[0-9]+(\.[0-9]+)+$/) exit 2
+      t = split(spec, term, /[[:space:]]+/)
+      for (i = 1; i <= t; i++) {
+        if (term[i] == "") continue
+        if (!match(term[i], /^(>=|<=|>|<|=)/)) exit 2
+        op = substr(term[i], 1, RLENGTH); c = cmp(v, substr(term[i], RLENGTH + 1))
+        if ((op == ">=" && c < 0) || (op == ">" && c <= 0) || (op == "<=" && c > 0) || (op == "<" && c >= 0) || (op == "=" && c != 0)) exit 1
+      }
+    }'
+}
+
 # The runbook's front matter, between its first two `---` lines.
 _front() {
   awk 'NR==1 && $0!="---" {exit} NR>1 && $0=="---" {exit} NR>1 {print}' "$1"
@@ -55,6 +93,20 @@ _act() {
   front=$(_front "$file")
   mode=$(printf '%s\n' "$front" | sed -n 's/^mode:[[:space:]]*//p' | head -1)
   case $mode in repair|diagnose-only) ;; *) _die "runbook $id has no valid mode: line" ;; esac
+
+  # The release gates the runbook before its actions: a repair right on one
+  # release can be wrong, or harmful, on another.
+  local release why="" applies
+  release=$(_version)
+  case $release in unknown*) why=${release#*$'\t'}; release=unknown ;; esac
+  applies=$(printf '%s\n' "$front" | sed -n 's/^applies_to:[[:space:]]*//p' | head -1 | tr -d "\"'")
+  if [ -n "$applies" ]; then
+    [ "$release" != unknown ] || _die "runbook $id holds only on releases $applies, and the release is unknown: $why"
+    _in_range "$release" "$applies" || _die "runbook $id holds only on releases $applies, not on $release — diagnose only; say so in the report"
+  fi
+  if [ "$release" = unknown ] && [ "$mode" = repair ]; then
+    mode=diagnose-only  # an unknown release never acts on autonomy alone
+  fi
 
   path=${path%%\?*}
   case $path in /api/*) path=${path#/api} ;; esac
@@ -75,7 +127,7 @@ EOF
   fi
   if [ "${POPSINK_OPS_CONFIRMED:-}" != 1 ]; then
     if ! { [ "$level" = repair-reversible ] && [ "$mode" = repair ] && [ "$kind" = reversible ]; }; then
-      _die "$method $path needs the human's yes (autonomy=$level, runbook mode=$mode, action=$kind) — ask, then re-run with POPSINK_OPS_CONFIRMED=1"
+      _die "$method $path needs the human's yes (autonomy=$level, runbook mode=$mode, action=$kind${why:+, release unknown: $why}) — ask, then re-run with POPSINK_OPS_CONFIRMED=1"
     fi
   fi
 
@@ -112,6 +164,30 @@ _wait() {
   done
 }
 
+# The runbook's Repair section. A branch is a `### On <range>` subsection;
+# only the one(s) holding on this release are printed, every one when the
+# release is unknown, with the reason first. Text before the first branch is
+# common to all.
+_repair() {
+  [ $# -eq 1 ] || _die "usage: ops repair <runbook>"
+  local id=$1 file release why="" line range keep
+  case $id in *[!a-z0-9-]*|'') _die "runbook id must be lowercase letters, digits and dashes" ;; esac
+  file=$SKILL/runbooks/$id.md
+  [ -f "$file" ] || _die "no runbook $id in $SKILL/runbooks"
+  release=$(_version)
+  case $release in unknown*) why=${release#*$'\t'}; release=unknown ;; esac
+  [ "$release" = unknown ] && printf '> Release unknown: %s. Every branch follows; pick none until the release is known.\n\n' "$why"
+  awk '/^## Repair[[:space:]]*$/ {on = 1; next} on && /^## / {exit} on' "$file" |
+    while IFS= read -r line; do
+      case $line in
+        '### On '*)
+          range=${line#'### On '}
+          if [ "$release" = unknown ] || _in_range "$release" "$range"; then keep=1; else keep=0; fi ;;
+      esac
+      if [ "${keep:-1}" = 1 ]; then printf '%s\n' "$line"; fi
+    done
+}
+
 # Sum of end − committed over the topic's partitions, read off the broker now.
 _backlog() {
   [ $# -eq 1 ] || _die "usage: ops backlog <subscription-id>"
@@ -120,10 +196,12 @@ _backlog() {
            else ([.partitions[] | .end_offset - .committed_offset] | add // 0) end'
 }
 
-[ $# -ge 1 ] || _die "usage: ops autonomy | act | wait | backlog"
+[ $# -ge 1 ] || _die "usage: ops autonomy | version | repair | act | wait | backlog"
 cmd=$1; shift
 case $cmd in
   autonomy) _autonomy; echo ;;
+  version)  v=$(_version); case $v in unknown*) printf 'unknown — %s\n' "${v#*$'\t'}"; exit 1 ;; *) printf '%s\n' "$v" ;; esac ;;
+  repair)   _repair "$@" ;;
   act)      _act "$@" ;;
   wait)     _wait "$@" ;;
   backlog)  _backlog "$@" ;;

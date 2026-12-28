@@ -41,6 +41,9 @@ client's own install.
 
 ## Repair
 
+`ops repair schema-registry-timeout` prints the branch for the instance's
+release.
+
 1. Restore the registry first: if `GET /healthchecks/schema-registry` is not
    `live`, the fix is there — its pods and its storage, on the deployment.
    Write the `kubectl` commands for the human; do not run them.
@@ -53,10 +56,19 @@ ops act schema-registry-timeout POST /connectors/<connector-id>/restart
 A source resumes from its stored offsets (it re-snapshots only if its initial
 snapshot had not finished).
 
-3. A target on a release before 2026.11.26 that logged `skipping message`
-   has lost those rows: tell the human, and that covering the gap needs a
-   replay or a backfill through `popsink-api` — outside this runbook. Then
-   **upgrade to data-plane 2026.11.26 or later**.
+### On <2026.11.26
+
+3. A target that logged `avro decode failed; skipping message` has lost those
+   rows for good: the restart does not bring them back. Tell the human before
+   calling it fixed, and that covering the gap needs a replay or a backfill
+   through `popsink-api` — outside this runbook.
+4. In the report, the real fix: **upgrade to data-plane 2026.11.26 or later**,
+   where a target stops in `error` instead of skipping rows.
+
+### On >=2026.11.26
+
+3. A target stopped in `error` without skipping anything: once the restart
+   holds `live`, no row is missing. Nothing to replay, nothing to upgrade.
 
 ## Verify
 
