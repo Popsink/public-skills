@@ -21,8 +21,7 @@ There is no error. The connector stays `live`, with no alert and no
 ## Applies to
 
 Oracle sources on the default (buffered LogMiner) adapter, on data-plane
-releases **before 2026.10.22**. Read the release with `helm list -n
-<namespace>` (APP VERSION); the API does not expose it.
+releases **before 2026.10.22**. `ops version` reads the release.
 
 ## Cause
 

@@ -49,6 +49,19 @@ ops autonomy        # prints the level in force
 Pick a run id once, `export POPSINK_OPS_RUN=$(date -u +%Y%m%dT%H%M%SZ)`:
 every write of this run carries it in the instance's audit trail.
 
+### 0. Read the release
+
+```bash
+ops version          # the instance's data-plane release, or unknown and why
+```
+
+A repair right on the latest release can be wrong, or harmful, on an older
+one: runbooks name the release that changes them. Unknown (an instance older
+than `GET /config/version`): ask the human for the APP VERSION of
+`helm list -n <namespace>` and `export POPSINK_OPS_RELEASE=<it>`. Without it,
+stay in diagnosis — `ops act` never goes alone on an unknown release, and
+refuses any runbook bounded by `applies_to`.
+
 ### 1. Diagnose
 
 Start from the symptom the user gave, then widen until the evidence points at
@@ -73,7 +86,8 @@ runbook matched.
 
 ### 2. Plan
 
-Write the plan before touching anything, in four lines:
+Read the repair for this release: `ops repair <runbook>`. Then write the plan
+before touching anything, in four lines:
 
 - **Runbook** — which one matched, and the evidence that made it match.
 - **Repair** — the exact call(s), on which named resource.
@@ -127,10 +141,12 @@ Four lines, whatever the outcome:
 - **Action** — the call made, or the command handed to the human.
 - **Proof** — the measurement, its window, and *verified* or *failed*.
 
+When the runbook's branch for this release says the real fix is an upgrade,
+a fifth line: **Upgrade** — to which data-plane release, and what it fixes.
+
 **Stop and escalate** when the loop has failed twice on the same symptom, or
 no runbook matched. Hand the human what support needs: the symptom, the
-runbook tried, the measurements, the instance's `GET /config/deployment`
-version, and the event codes with their timestamps.
+runbook tried, the measurements, the release `ops version` read, and the event codes with their timestamps.
 
 ## Guardrails
 

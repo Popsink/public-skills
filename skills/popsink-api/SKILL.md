@@ -157,6 +157,7 @@ alias popsink="$PWD/skills/popsink-api/scripts/popsink"
 popsink GET /users/me                 # who am I, and my active_env_id
 popsink GET /envs/                    # environments this key can reach
 popsink GET /config/deployment        # deployment id, mode, name
+popsink GET /config/version           # data-plane release, chart version, worker images (newer releases)
 popsink GET /healthchecks             # API liveness; also /healthchecks/db,
                                       # /broker, /schema-registry, /k8s,
                                       # /control-plane

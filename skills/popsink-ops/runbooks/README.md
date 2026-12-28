@@ -21,8 +21,10 @@ against the **Signature** of each, picks one, and follows it.
 
 **Releases.** Several runbooks hold only before a given data-plane release,
 which fixed the cause; past it, they say so and the repair is the upgrade.
-The API does not expose the release: read it with `helm list -n <namespace>`
-(APP VERSION), or ask the human.
+`ops version` reads the release from `GET /config/version`. An instance older
+than that route has no such answer: the human reads the APP VERSION of
+`helm list -n <namespace>` and sets it as `POPSINK_OPS_RELEASE`. Until then
+the release is unknown, and `ops` never acts on autonomy alone.
 
 ## Shape
 
@@ -33,6 +35,7 @@ same six sections.
 ---
 id: <file name without .md>
 mode: diagnose-only | repair
+applies_to: ">=2026.10.13 <2026.11.26"
 action: <METHOD> <path with {placeholders}> reversible | confirm
 ---
 ```
@@ -44,6 +47,14 @@ action: <METHOD> <path with {placeholders}> reversible | confirm
   repair is the human's alone. `ops act` refuses any other. `reversible` means undoing it is one more call and loses no data
   (a restart); `confirm` means it always waits for a yes, whatever the
   autonomy level.
+- **`applies_to`** — optional: the releases the whole runbook holds on, every
+  term must hold (`>=`, `>`, `<=`, `<`, `=`, CalVer compared field by field).
+  `ops act` refuses outside it, and on an unknown release. Set it only where
+  a named release bounds the whole runbook; most hold on every release.
+- **Branches** — when the repair differs by release, the **Repair** section
+  holds one `### On <range>` subsection per range, after the steps common to
+  all. `ops repair <runbook>` prints the common steps and the branch for the
+  instance's release, or every branch with the reason when it is unknown.
 
 | Section | Content |
 |---|---|
